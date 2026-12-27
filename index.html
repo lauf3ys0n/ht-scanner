@@ -117,12 +117,26 @@
       <button id="startScan" type="button" class="btn-primary">Mulai Scan</button>
       <button id="stopScan" type="button" class="btn-secondary" hidden>Stop</button>
     </div>
-    <p class="hint">Arahkan kamera ke barcode atau QR pada label HT.</p>
+    <p class="hint">Arahkan kotak pipih ke barcode bawah (serial number, contoh: *17327A0268*). Barcode atas (EAN-13) diabaikan otomatis.</p>
   </section>
 
   <form id="htForm" class="card">
     <label for="kodeHt">Kode / Serial HT *</label>
     <input id="kodeHt" name="kode_ht" type="text" required placeholder="Otomatis dari scan atau ketik manual" />
+
+    <label for="tipeHt">Tipe HT</label>
+    <select id="tipeHt" name="tipe_ht">
+      <option value="Hytera PD408">Hytera PD408</option>
+      <option value="Hytera PD508">Hytera PD508</option>
+      <option value="Hytera PD608">Hytera PD608</option>
+      <option value="Hytera HP605">Hytera HP605</option>
+      <option value="Motorola XiR P3688">Motorola XiR P3688</option>
+      <option value="Motorola XiR P6600i">Motorola XiR P6600i</option>
+      <option value="Icom IC-V80">Icom IC-V80</option>
+      <option value="Baofeng UV-5R">Baofeng UV-5R</option>
+      <option value="__lainnya__">Lainnya (ketik manual)</option>
+    </select>
+    <input id="tipeHtCustom" type="text" placeholder="Ketik tipe HT lain" hidden style="margin-top: 8px;" />
 
     <label for="status">Status</label>
     <select id="status" name="status">
@@ -157,11 +171,20 @@
     const form = document.getElementById('htForm');
     const submitBtn = document.getElementById('submitBtn');
     const kodeInput = document.getElementById('kodeHt');
+    const tipeSelect = document.getElementById('tipeHt');
+    const tipeCustom = document.getElementById('tipeHtCustom');
     const historyCard = document.getElementById('historyCard');
     const historyList = document.getElementById('historyList');
 
     let scanner = null;
     let scanning = false;
+
+    tipeSelect.addEventListener('change', () => {
+      const isCustom = tipeSelect.value === '__lainnya__';
+      tipeCustom.hidden = !isCustom;
+      tipeCustom.required = isCustom;
+      if (isCustom) tipeCustom.focus();
+    });
 
     const savedUrl = localStorage.getItem(URL_KEY) || '';
     urlInput.value = savedUrl;
@@ -176,7 +199,7 @@
       historyCard.hidden = false;
       const li = document.createElement('li');
       const time = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-      li.textContent = `${time} — ${item.kode_ht} (${item.status})${item.peminjam ? ' · ' + item.peminjam : ''}`;
+      li.textContent = `${time} — ${item.kode_ht} · ${item.tipe_ht || '-'} (${item.status})${item.peminjam ? ' · ' + item.peminjam : ''}`;
       historyList.prepend(li);
       while (historyList.children.length > 5) {
         historyList.removeChild(historyList.lastChild);
@@ -218,14 +241,25 @@
         return;
       }
       try {
-        if (!scanner) scanner = new Html5Qrcode('reader');
+        // Exclude EAN/UPC so top product barcode is ignored and bottom serial (Code 39/128) is scanned.
+        const formatsToSupport = typeof Html5QrcodeSupportedFormats !== 'undefined'
+          ? [
+              Html5QrcodeSupportedFormats.CODE_39,
+              Html5QrcodeSupportedFormats.CODE_128,
+              Html5QrcodeSupportedFormats.QR_CODE,
+              Html5QrcodeSupportedFormats.DATA_MATRIX,
+            ]
+          : undefined;
+        if (!scanner) {
+          scanner = new Html5Qrcode('reader', formatsToSupport ? { formatsToSupport } : undefined);
+        }
         readerEl.className = '';
         readerEl.textContent = '';
         await scanner.start(
           { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 240, height: 160 } },
+          { fps: 10, qrbox: { width: 280, height: 70 } },
           async (decodedText) => {
-            kodeInput.value = decodedText.trim();
+            kodeInput.value = decodedText.trim().replace(/^\*+|\*+$/g, '').trim();
             if (navigator.vibrate) navigator.vibrate(100);
             showMsg(`Terbaca: ${kodeInput.value}`, 'ok');
             await stopScanner();
@@ -252,8 +286,12 @@
         showMsg('Isi dan simpan URL Apps Script dulu.', 'err');
         return;
       }
+      const tipeHt = tipeSelect.value === '__lainnya__'
+        ? tipeCustom.value.trim()
+        : tipeSelect.value;
       const payload = {
         kode_ht: kodeInput.value.trim(),
+        tipe_ht: tipeHt,
         status: document.getElementById('status').value,
         peminjam: document.getElementById('peminjam').value.trim(),
         catatan: document.getElementById('catatan').value.trim(),
