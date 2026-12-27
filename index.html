@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>HT Scanner</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6f8;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #d1d5db;
+      --primary: #2563eb;
+      --primary-text: #ffffff;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --err: #b91c1c;
+      --err-bg: #fee2e2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 480px;
+      margin-inline: auto;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin: 10px 0 4px;
+    }
+    input, select, textarea, button {
+      width: 100%;
+      font-size: 1rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 12px;
+      min-height: 46px;
+      font-family: inherit;
+    }
+    textarea { min-height: 68px; resize: vertical; }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      border: none;
+      margin-top: 10px;
+    }
+    .btn-primary { background: var(--primary); color: var(--primary-text); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-secondary { background: #e5e7eb; color: var(--text); }
+    .row { display: flex; gap: 8px; }
+    .row > button { flex: 1; }
+    #reader {
+      width: 100%;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #000;
+      min-height: 220px;
+    }
+    #reader.idle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #d1d5db;
+      font-size: 0.9rem;
+    }
+    .msg {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      margin-bottom: 12px;
+    }
+    .msg.ok { display: block; background: var(--ok-bg); color: var(--ok); }
+    .msg.err { display: block; background: var(--err-bg); color: var(--err); }
+    .hint { font-size: 0.8rem; color: var(--muted); margin: 6px 0 0; }
+    ul { list-style: none; padding: 0; margin: 8px 0 0; font-size: 0.85rem; }
+    li { padding: 6px 0; border-top: 1px solid #f3f4f6; }
+  </style>
+</head>
+<body>
+  <h1>HT Scanner</h1>
+
+  <div id="msg" class="msg" role="status" aria-live="polite"></div>
+
+  <details id="settings" class="card">
+    <summary>Pengaturan Google Sheets URL</summary>
+    <label for="scriptUrl">URL Web App Apps Script</label>
+    <input id="scriptUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+    <button id="saveUrl" type="button" class="btn-secondary">Simpan URL</button>
+    <p class="hint">URL disimpan di browser HP ini (localStorage).</p>
+  </details>
+
+  <section class="card">
+    <div id="reader" class="idle">Kamera belum aktif</div>
+    <div class="row">
+      <button id="startScan" type="button" class="btn-primary">Mulai Scan</button>
+      <button id="stopScan" type="button" class="btn-secondary" hidden>Stop</button>
+    </div>
+    <p class="hint">Arahkan kamera ke barcode atau QR pada label HT.</p>
+  </section>
+
+  <form id="htForm" class="card">
+    <label for="kodeHt">Kode / Serial HT *</label>
+    <input id="kodeHt" name="kode_ht" type="text" required placeholder="Otomatis dari scan atau ketik manual" />
+
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="Tersedia">Tersedia</option>
+      <option value="Dipinjam">Dipinjam</option>
+      <option value="Rusak">Rusak</option>
+      <option value="Service">Service</option>
+    </select>
+
+    <label for="peminjam">Peminjam / Unit (opsional)</label>
+    <input id="peminjam" name="peminjam" type="text" placeholder="Contoh: Pos 1 / Budi" />
+
+    <label for="catatan">Catatan (opsional)</label>
+    <textarea id="catatan" name="catatan" placeholder="Contoh: Baterai drop, antena OK"></textarea>
+
+    <button id="submitBtn" type="submit" class="btn-primary">Simpan ke Google Sheets</button>
+  </form>
+
+  <section class="card" id="historyCard" hidden>
+    <strong>Riwayat sesi ini</strong>
+    <ul id="historyList"></ul>
+  </section>
+
+  <script>
+    const URL_KEY = 'htscanner_script_url';
+    const urlInput = document.getElementById('scriptUrl');
+    const settingsEl = document.getElementById('settings');
+    const msgEl = document.getElementById('msg');
+    const readerEl = document.getElementById('reader');
+    const startBtn = document.getElementById('startScan');
+    const stopBtn = document.getElementById('stopScan');
+    const form = document.getElementById('htForm');
+    const submitBtn = document.getElementById('submitBtn');
+    const kodeInput = document.getElementById('kodeHt');
+    const historyCard = document.getElementById('historyCard');
+    const historyList = document.getElementById('historyList');
+
+    let scanner = null;
+    let scanning = false;
+
+    const savedUrl = localStorage.getItem(URL_KEY) || '';
+    urlInput.value = savedUrl;
+    if (!savedUrl) settingsEl.open = true;
+
+    function showMsg(text, type) {
+      msgEl.textContent = text;
+      msgEl.className = `msg ${type}`;
+    }
+
+    function addHistory(item) {
+      historyCard.hidden = false;
+      const li = document.createElement('li');
+      const time = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+      li.textContent = `${time} — ${item.kode_ht} (${item.status})${item.peminjam ? ' · ' + item.peminjam : ''}`;
+      historyList.prepend(li);
+      while (historyList.children.length > 5) {
+        historyList.removeChild(historyList.lastChild);
+      }
+    }
+
+    document.getElementById('saveUrl').addEventListener('click', () => {
+      const val = urlInput.value.trim();
+      if (!/^https:\/\/script\.google\.com\/.+\/exec/.test(val)) {
+        showMsg('URL harus berawalan https://script.google.com/... dan berakhir /exec', 'err');
+        return;
+      }
+      localStorage.setItem(URL_KEY, val);
+      settingsEl.open = false;
+      showMsg('URL tersimpan.', 'ok');
+    });
+
+    async function stopScanner() {
+      if (!scanner || !scanning) return;
+      try {
+        await scanner.stop();
+      } catch (_) {
+        // Ignore stop errors when camera already closed.
+      }
+      scanning = false;
+      startBtn.hidden = false;
+      stopBtn.hidden = true;
+      readerEl.className = 'idle';
+      readerEl.textContent = 'Kamera berhenti';
+    }
+
+    startBtn.addEventListener('click', async () => {
+      if (typeof Html5Qrcode === 'undefined') {
+        showMsg('Library scanner gagal dimuat. Cek koneksi internet.', 'err');
+        return;
+      }
+      if (!window.isSecureContext) {
+        showMsg('Kamera butuh HTTPS (atau localhost).', 'err');
+        return;
+      }
+      try {
+        if (!scanner) scanner = new Html5Qrcode('reader');
+        readerEl.className = '';
+        readerEl.textContent = '';
+        await scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 240, height: 160 } },
+          async (decodedText) => {
+            kodeInput.value = decodedText.trim();
+            if (navigator.vibrate) navigator.vibrate(100);
+            showMsg(`Terbaca: ${kodeInput.value}`, 'ok');
+            await stopScanner();
+          },
+          () => {}
+        );
+        scanning = true;
+        startBtn.hidden = true;
+        stopBtn.hidden = false;
+      } catch (err) {
+        showMsg(`Kamera gagal dibuka: ${err.message || err}`, 'err');
+        readerEl.className = 'idle';
+        readerEl.textContent = 'Kamera gagal dibuka';
+      }
+    });
+
+    stopBtn.addEventListener('click', stopScanner);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const scriptUrl = (localStorage.getItem(URL_KEY) || urlInput.value).trim();
+      if (!scriptUrl) {
+        settingsEl.open = true;
+        showMsg('Isi dan simpan URL Apps Script dulu.', 'err');
+        return;
+      }
+      const payload = {
+        kode_ht: kodeInput.value.trim(),
+        status: document.getElementById('status').value,
+        peminjam: document.getElementById('peminjam').value.trim(),
+        catatan: document.getElementById('catatan').value.trim(),
+      };
+      if (!payload.kode_ht) {
+        showMsg('Kode HT wajib diisi.', 'err');
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Menyimpan...';
+      try {
+        // text/plain avoids CORS preflight on Google Apps Script Web App.
+        const res = await fetch(scriptUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        addHistory(payload);
+        kodeInput.value = '';
+        document.getElementById('catatan').value = '';
+        showMsg(`Tersimpan ke Sheets: ${payload.kode_ht}`, 'ok');
+      } catch (err) {
+        showMsg(`Gagal simpan: ${err.message || err}`, 'err');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Simpan ke Google Sheets';
+      }
+    });
+  </script>
+</body>
+</html>
+
+
