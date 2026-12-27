@@ -115,9 +115,14 @@
     <div id="reader" class="idle">Kamera belum aktif</div>
     <div class="row">
       <button id="startScan" type="button" class="btn-primary">Mulai Scan</button>
+      <button id="torchBtn" type="button" class="btn-secondary" hidden>Lampu</button>
       <button id="stopScan" type="button" class="btn-secondary" hidden>Stop</button>
     </div>
-    <p class="hint">Arahkan kotak pipih ke barcode bawah (serial number, contoh: *17327A0268*). Barcode atas (EAN-13) diabaikan otomatis.</p>
+    <div id="zoomWrap" hidden style="margin-top: 8px;">
+      <label for="zoomRange" style="margin: 0 0 4px;">Zoom kamera: <span id="zoomVal">1x</span></label>
+      <input id="zoomRange" type="range" min="1" max="3" step="0.1" value="1" style="padding: 0; min-height: 32px;" />
+    </div>
+    <p class="hint">Tahan HP 12–20 cm dari label. Pakai Zoom &amp; Lampu agar garis barcode tipis tetap fokus.</p>
   </section>
 
   <form id="htForm" class="card">
@@ -167,7 +172,11 @@
     const msgEl = document.getElementById('msg');
     const readerEl = document.getElementById('reader');
     const startBtn = document.getElementById('startScan');
+    const torchBtn = document.getElementById('torchBtn');
     const stopBtn = document.getElementById('stopScan');
+    const zoomWrap = document.getElementById('zoomWrap');
+    const zoomRange = document.getElementById('zoomRange');
+    const zoomVal = document.getElementById('zoomVal');
     const form = document.getElementById('htForm');
     const submitBtn = document.getElementById('submitBtn');
     const kodeInput = document.getElementById('kodeHt');
@@ -178,6 +187,7 @@
 
     let scanner = null;
     let scanning = false;
+    let torchOn = false;
 
     tipeSelect.addEventListener('change', () => {
       const isCustom = tipeSelect.value === '__lainnya__';
@@ -225,11 +235,57 @@
         // Ignore stop errors when camera already closed.
       }
       scanning = false;
+      torchOn = false;
       startBtn.hidden = false;
+      torchBtn.hidden = true;
+      torchBtn.textContent = 'Lampu';
       stopBtn.hidden = true;
+      zoomWrap.hidden = true;
       readerEl.className = 'idle';
       readerEl.textContent = 'Kamera berhenti';
     }
+
+    function setupCameraControls() {
+      try {
+        const caps = scanner.getRunningTrackCapabilities();
+        if (caps && caps.torch) {
+          torchBtn.hidden = false;
+        }
+        if (caps && caps.zoom && caps.zoom.max > caps.zoom.min) {
+          zoomRange.min = caps.zoom.min;
+          zoomRange.max = Math.min(caps.zoom.max, 4);
+          zoomRange.step = caps.zoom.step || 0.1;
+          const initial = Math.min(2, Number(zoomRange.max));
+          zoomRange.value = initial;
+          zoomVal.textContent = `${initial.toFixed(1)}x`;
+          zoomWrap.hidden = false;
+          scanner.applyVideoConstraints({ advanced: [{ zoom: initial }] }).catch(() => {});
+        }
+      } catch (_) {
+        // Older browsers/iOS Safari do not expose track capabilities.
+      }
+    }
+
+    torchBtn.addEventListener('click', async () => {
+      if (!scanner || !scanning) return;
+      torchOn = !torchOn;
+      try {
+        await scanner.applyVideoConstraints({ advanced: [{ torch: torchOn }] });
+        torchBtn.textContent = torchOn ? 'Matikan' : 'Lampu';
+      } catch (_) {
+        torchOn = false;
+        torchBtn.hidden = true;
+      }
+    });
+
+    zoomRange.addEventListener('input', async () => {
+      if (!scanner || !scanning) return;
+      const z = Number(zoomRange.value);
+      zoomVal.textContent = `${z.toFixed(1)}x`;
+      try {
+        await scanner.applyVideoConstraints({ advanced: [{ zoom: z }] });
+      } catch (_) {}
+    });
 
     startBtn.addEventListener('click', async () => {
       if (typeof Html5Qrcode === 'undefined') {
@@ -257,7 +313,19 @@
         readerEl.textContent = '';
         await scanner.start(
           { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 280, height: 70 } },
+          {
+            fps: 15,
+            qrbox: (vw, vh) => ({
+              width: Math.floor(vw * 0.88),
+              height: Math.max(90, Math.floor(vh * 0.28)),
+            }),
+            videoConstraints: {
+              facingMode: 'environment',
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              focusMode: 'continuous',
+            },
+          },
           async (decodedText) => {
             kodeInput.value = decodedText.trim().replace(/^\*+|\*+$/g, '').trim();
             if (navigator.vibrate) navigator.vibrate(100);
@@ -269,6 +337,7 @@
         scanning = true;
         startBtn.hidden = true;
         stopBtn.hidden = false;
+        setupCameraControls();
       } catch (err) {
         showMsg(`Kamera gagal dibuka: ${err.message || err}`, 'err');
         readerEl.className = 'idle';
